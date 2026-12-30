@@ -111,7 +111,7 @@ class ContentLayoutTest {
         )
         val feed = com.slopus.happy.agent.AgentFeed(loaded = true, rows = listOf(
             AgentFeedRow.Section(com.slopus.happy.agent.AgentFeedSection.Tasks),
-            row("a", "Launch plan", ContentKind.Document),
+            row("a", "Launch plan", ContentKind.Document).copy(shared = true),
             row("t", "Offsite packing", ContentKind.TodoList, suitcase),
             row("n", null, ContentKind.TodoList),
             row("s", "Ship the Android sidebar", null),
@@ -130,6 +130,7 @@ class ContentLayoutTest {
         assertEquals("one document, two lists", listOf(1, 2), listOf(marks(ContentKind.Document), marks(ContentKind.TodoList)))
         assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasTestTag(AgentHomeTags.ROW_MARK), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
         assertEquals("a quest", 1, marks(ContentKind.Quest))
+        assertEquals("the one others have too says so", 1, rule.onAllNodes(androidx.compose.ui.test.hasTestTag(AgentHomeTags.ROW_SHARED), useUnmergedTree = true).fetchSemanticsNodes().size)
         shot("sidebar")
         rule.onNodeWithText("Launch plan").performClick()
         rule.onNodeWithText("Offsite packing").performClick()

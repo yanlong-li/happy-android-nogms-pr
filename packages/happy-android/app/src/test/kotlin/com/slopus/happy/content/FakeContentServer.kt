@@ -37,6 +37,8 @@ class FakeContentServer(private val me: String = Wire.USER, private val rest: Tr
     private class Held(
         val id: String, var kind: String?, var format: Long, var title: String?, val owner: String, var private: Boolean, var draft: Boolean,
         var writes: Boolean, var member: Boolean, var avatar: JsonObject? = null, var version: Int = 1, var hidden: Boolean = false,
+        /** Who a private document was shared with. */
+        var sharedWith: List<String> = emptyList(),
     )
 
     private val held = LinkedHashMap<String, Held>()
@@ -73,9 +75,9 @@ class FakeContentServer(private val me: String = Wire.USER, private val rest: Tr
 
     @Synchronized fun put(
         kind: ContentKind?, id: String, title: String? = null, owner: String = me, private: Boolean = false, draft: Boolean = false, writes: Boolean = true,
-        member: Boolean = true, avatar: JsonObject? = null, wire: Pair<String, Long>? = kind?.let { it.wire to it.format },
+        member: Boolean = true, avatar: JsonObject? = null, wire: Pair<String, Long>? = kind?.let { it.wire to it.format }, sharedWith: List<String> = emptyList(),
     ) {
-        held[id] = Held(id, wire?.first, wire?.second ?: 0, title, owner, private, draft, writes, member, avatar)
+        held[id] = Held(id, wire?.first, wire?.second ?: 0, title, owner, private, draft, writes, member, avatar, sharedWith = sharedWith)
     }
 
     /** A change made by someone else, told as the server tells it: with [told] off, one this phone hears nothing of; with [listed], one only the list of quests says. */
@@ -124,7 +126,7 @@ class FakeContentServer(private val me: String = Wire.USER, private val rest: Tr
     private fun updated(of: String, id: String, one: Held, changes: JsonObject) =
         tell("$of.updated", Wire.updated("${of}Id", id, version(one.version - 1), version(one.version), changes))
 
-    private fun reads(one: Held) = !one.hidden && (one.owner == me || !one.private)
+    private fun reads(one: Held) = !one.hidden && (one.owner == me || !one.private || me in one.sharedWith)
     private fun version(of: Int) = "%04d".format(of)
 
     private fun about(one: Held) = buildJsonObject { put("kind", one.kind); put("id", one.id); put("format", one.format) }
@@ -150,6 +152,7 @@ class FakeContentServer(private val me: String = Wire.USER, private val rest: Tr
         Wire.task("task-${one.id}", one.title ?: "New Task", agent(one), version = version(one.version)) + content(one) + buildJsonObject {
             put("ownerUserId", one.owner)
             put("private", one.private)
+            put("sharedWith", JsonArray(one.sharedWith.map(::JsonPrimitive)))
             put("draft", one.draft)
             put("canEdit", one.writes)
             put("canArchive", one.owner == me)
@@ -194,6 +197,7 @@ class FakeContentServer(private val me: String = Wire.USER, private val rest: Tr
             return if (ContentKind.Quest.flag in flags) synchronized(this) { ok(quests()) } else refuse(404)
         }
         val sent = body?.let { runCatching { AgentClient.json.parseToJsonElement(it.decodeToString()).obj }.getOrNull() }
+        if (route.startsWith("/v0/shares")) return synchronized(this) { shares(method, path, sent) }
         val answer = synchronized(this) { own(method, route, sent) } ?: return rest?.request(method, path, credential, body, headers, category) ?: refuse(404)
         if (method == "GET") slow?.await()
         if (method != "GET" && loseNextAnswer) {
@@ -201,6 +205,41 @@ class FakeContentServer(private val me: String = Wire.USER, private val rest: Tr
             throw AgentConnectionException(AgentConnectionException.Reason.Unavailable)
         }
         return answer
+    }
+
+    /** A private document shared with people, its owner alone sharing it (`/v0/shares`, `/v0/shares/people`). */
+    private fun shares(method: String, path: String, body: JsonObject?): TransportResponse {
+        calls += "$method $path"
+        if (method != "GET") body?.let(bodies::add)
+        if (method == "GET" && path == "/v0/shares") return ok(buildJsonObject { put("shares", JsonArray(emptyList())) })
+        val item = if (method == "GET") java.net.URLDecoder.decode(path.substringAfter("item=", ""), "UTF-8") else body?.get("item").str
+        val one = held[item?.removePrefix("task:task-")]?.takeIf(::reads) ?: return refuse(404)
+        val owns = one.owner == me
+        fun shared(with: List<String>) {
+            one.sharedWith = with
+            one.version++
+            updated("task", "task-${one.id}", one, buildJsonObject { put("sharedWith", JsonArray(with.map(::JsonPrimitive))) })
+        }
+        return when {
+            !one.private || one.kind != ContentKind.Document.wire || one.draft -> refuse(409, "not_private_document")
+            method == "GET" -> ok(buildJsonObject {
+                put("item", item); put("ownerUserId", one.owner); put("canShare", owns); put("canRemove", owns)
+                put("people", JsonArray(one.sharedWith.map { buildJsonObject { put("userId", it); put("sharedAt", 1); put("byUserId", one.owner) } }))
+            })
+            !owns -> refuse(403)
+            method == "POST" -> {
+                val users = body!!["userIds"].arr.orEmpty().mapNotNull { it.str }
+                val granted = users - one.sharedWith.toSet()
+                shared(one.sharedWith + granted)
+                ok(buildJsonObject { put("shared", JsonArray(users.map { buildJsonObject { put("userId", it) } })); put("granted", JsonArray(granted.map(::JsonPrimitive))) })
+            }
+            else -> {
+                val user = body!!["userId"].str!!
+                val removed = user in one.sharedWith
+                shared(one.sharedWith - user)
+                ok(buildJsonObject { put("item", item); put("removed", removed) })
+            }
+        }
     }
 
     /** The answer of one of its own routes; null for any other. */

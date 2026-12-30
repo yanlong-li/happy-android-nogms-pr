@@ -61,7 +61,9 @@ import com.slopus.happy.agent.AgentSession
 import com.slopus.happy.agent.HappyLink
 import com.slopus.happy.agent.HappyReferenceKind
 import com.slopus.happy.agent.HappyUrls
+import com.slopus.happy.content.ContentKind
 import com.slopus.happy.content.ContentTask
+import com.slopus.happy.shares.ShareWay
 import com.slopus.happy.text.errorText
 import com.slopus.happy.todos.TodoListState
 import com.slopus.happy.ui.artifacts.PlaceScaffold
@@ -82,6 +84,7 @@ import com.slopus.happy.ui.conversation.ConversationDetailsRoute
 import com.slopus.happy.ui.documents.DocumentScreen
 import com.slopus.happy.ui.shares.LocalShareSheet
 import com.slopus.happy.ui.shares.Shareable
+import com.slopus.happy.ui.shares.rememberShareWay
 import com.slopus.happy.ui.theme.HappyTheme
 import com.slopus.happy.ui.theme.happyTextStyle
 import com.slopus.happy.ui.todos.TodoListContent
@@ -186,7 +189,7 @@ internal fun TodoListTaskContent(page: ContentPage) {
  * The bar's picture and title. Where the person writes, a tap on the picture
  * opens Edit name and icon… ([onPicture]) and the title is a field
  * ([TitleField]); a published private one has a lock before it, as its
- * conversation's has. [naming] a new one, the field has the keyboard. The
+ * conversation's has, or people once others have it too. [naming] a new one, the field has the keyboard. The
  * title has all the bar's [room], and as others' faces come only its end
  * gives way, or, while it is edited, once it no longer is.
  */
@@ -202,7 +205,8 @@ internal fun ContentHeading(content: ContentTask, naming: Boolean, subtitle: Str
         ) { content.icon?.let { EntityIconMark(it, ContentSpec.picture) } ?: ContentMark(content.kind, content.agentId, ContentSpec.picture) }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ContentSpec.lockGap)) {
-                if (content.private && !content.draft) com.slopus.happy.ui.components.Icon(Ionicon.LockClosed, ContentSpec.lock, colors.text, Modifier.testTag(ContentTags.LOCK))
+                if (content.shared && !content.draft) com.slopus.happy.ui.shares.SharedGlyph(Modifier.testTag(ContentTags.SHARED))
+                else if (content.private && !content.draft) com.slopus.happy.ui.components.Icon(Ionicon.LockClosed, ContentSpec.lock, colors.text, Modifier.testTag(ContentTags.LOCK))
                 if (content.writes && content.taskId != null) TitleField(content, naming, room, onNamed, onTitle)
                 else ContentTitle(content, room, Modifier.testTag(ContentTags.TITLE))
             }
@@ -318,6 +322,9 @@ internal fun ContentActions(session: AgentSession, content: ContentTask, onEdit:
     val resources = LocalResources.current
     val copy = rememberCopyText()
     val sheet = LocalShareSheet.current
+    val link = remember(content.agentId) { HappyLink.Reference(HappyReferenceKind.Agent, content.agentId) }
+    val shareable = remember(link, content.title) { Shareable(link, content.title.orEmpty()) }
+    val way = rememberShareWay(shareable)
     var failed by remember { mutableStateOf<Alert?>(null) }
     val privates by session.privateTasksAvailable.collectAsStateWithLifecycle()
     /** What was picked, until the task says so. */
@@ -343,24 +350,27 @@ internal fun ContentActions(session: AgentSession, content: ContentTask, onEdit:
             }
         },
         onEdit = onEdit,
-        onLink = { HappyLink.Reference(HappyReferenceKind.Agent, content.agentId).let { link -> copy(sheet?.linkOf(Shareable(link, "")) ?: HappyUrls.format(link)) } },
+        // A private document is shared with people alone, where the server does it; anything else copies its link.
+        onShare = if (way is ShareWay.People && sheet != null) ({ sheet.open(shareable) }) else null,
+        onLink = if (content.private && content.kind == ContentKind.Document) null else ({ copy(sheet?.linkOf(shareable) ?: HappyUrls.format(link)) }),
         onPast = { past -> places.open(past.route(places.connectionId, content.agentId)) },
         onDetails = { places.open(ConversationDetailsRoute(places.connectionId, content.agentId)) },
     )
     failed?.let { HappyAlert(it) { failed = null } }
 }
 
-/** [ContentActions] without what they do; [onPrivate] and [onEdit] only where they are the person's. */
+/** [ContentActions] without what they do; [onPrivate], [onEdit] and [onShare] only where they are the person's, and [onLink] null where its link isn't offered. */
 @Composable
 internal fun ContentMenu(
     content: ContentTask,
     onSidebar: () -> Unit,
     onPrivate: ((Boolean) -> Unit)?,
     onEdit: (() -> Unit)?,
-    onLink: () -> Unit,
+    onLink: (() -> Unit)?,
     onPast: (ContentPast) -> Unit,
     onDetails: () -> Unit,
     sidebarShown: Boolean = false,
+    onShare: (() -> Unit)? = null,
 ) {
     if (onPrivate != null) ContentPrivacy(content.private, onPrivate)
     IconButton(onSidebar, Modifier.testTag(ContentTags.SIDEBAR)) {
@@ -373,7 +383,8 @@ internal fun ContentMenu(
             @Composable
             fun ColumnScope.entry(words: Int, tag: String, run: () -> Unit) = HappyMenuItem(stringResource(words), onClick = { menu = false; run() }, modifier = Modifier.testTag(tag))
             onEdit?.let { entry(R.string.entity_icon_edit, ContentTags.EDIT, it) }
-            entry(R.string.sidebar_layout_copy_link, ContentTags.LINK, onLink)
+            onShare?.let { entry(R.string.share_sheet_share, ContentTags.SHARE, it) }
+            onLink?.let { entry(R.string.sidebar_layout_copy_link, ContentTags.LINK, it) }
             content.kind.look.past?.let { past -> entry(past.words, ContentTags.PAST) { onPast(past) } }
             // Everything else a task has: private for good, archiving, its members and files.
             entry(R.string.conversation_details, ContentTags.DETAILS, onDetails)

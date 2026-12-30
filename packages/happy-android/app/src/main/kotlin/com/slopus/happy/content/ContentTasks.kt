@@ -45,6 +45,8 @@ data class ContentTask(
     val draft: Boolean = false,
     /** Null while its task isn't here, and for one with no owner. */
     val ownerUserId: String? = null,
+    /** A private one other people have too: it reads as shared. */
+    val shared: Boolean = false,
 ) {
     companion object {
         const val MAX_TITLE = 100
@@ -65,6 +67,7 @@ data class ContentTask(
                 private = catalog.isPrivate(task),
                 draft = task != null && catalog.isDraft(agentId),
                 ownerUserId = task?.string("ownerUserId"),
+                shared = catalog.isPrivate(task) && catalog.sharedWith(task).isNotEmpty(),
             )
         }
     }
